@@ -1,5 +1,5 @@
 {
-  "cli": {
+  "clii": {
     "version": ">= 10.0.0"
   },
   "build": {
