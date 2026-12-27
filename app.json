@@ -14,14 +14,14 @@
     },
     "ios": {
       "supportsTablet": true,
-      "bundleIdentifier": "73a44821-4036-448b-99d0-6d954523178a"
+      "bundleIdentifier": "com.ozce.akkumanager"
     },
     "android": {
       "adaptiveIcon": {
         "foregroundImage": "./icon.png",
         "backgroundColor": "#F4F6F9"
       },
-      "package": "73a44821-4036-448b-99d0-6d954523178a",
+      "package": "com.ozce.akkumanager",
       "permissions": [
         "PACKAGE_USAGE_STATS"
       ]
