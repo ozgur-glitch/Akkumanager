@@ -1,5 +1,5 @@
 {
-  "eexpo": {
+  "expo": {
     "name": "Akkumanager",
     "slug": "akkumanager",
     "version": "1.0.0",
@@ -21,7 +21,10 @@
         "foregroundImage": "./icon.png",
         "backgroundColor": "#F4F6F9"
       },
-      "package": "73a44821-4036-448b-99d0-6d954523178a"
+      "package": "73a44821-4036-448b-99d0-6d954523178a",
+      "permissions": [
+        "PACKAGE_USAGE_STATS"
+      ]
     },
     "web": {
       "favicon": "./favicon.png"
