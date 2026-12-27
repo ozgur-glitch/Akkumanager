@@ -2,7 +2,7 @@
   "expo": {
     "name": "Akkumanager",
     "slug": "akkumanager",
-    "version": "1.0.1",
+    "version": "1.0.2",
     "orientation": "portrait",
     "icon": "./icon.png",
     "userInterfaceStyle": "automatic",
@@ -28,6 +28,11 @@
     },
     "web": {
       "favicon": "./favicon.png"
+    },
+    "extra": {
+      "eas": {
+        "projectId": "73a44821-4036-448b-99d0-6d954523178a"
+      }
     }
   }
 }
