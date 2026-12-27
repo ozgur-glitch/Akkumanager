@@ -1,0 +1,30 @@
+{
+  "expo": {
+    "name": "Akkumanager",
+    "slug": "akkumanager",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "icon": "./icon.png",
+    "userInterfaceStyle": "automatic",
+    "owner": "ozce",
+    "splash": {
+      "image": "./splash.png",
+      "resizeMode": "contain",
+      "backgroundColor": "#F4F6F9"
+    },
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "73a44821-4036-448b-99d0-6d954523178a"
+    },
+    "android": {
+      "adaptiveIcon": {
+        "foregroundImage": "./icon.png",
+        "backgroundColor": "#F4F6F9"
+      },
+      "package": "73a44821-4036-448b-99d0-6d954523178a"
+    },
+    "web": {
+      "favicon": "./favicon.png"
+    }
+  }
+}
