@@ -1,4 +1,4 @@
-immmport React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import {
   StyleSheet,
   Text,
@@ -13,13 +13,12 @@ import {
 } from 'react-native';
 import { SafeAreaView, SafeAreaProvider } from 'react-native-safe-area-context';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import * as Battery from 'expo-battery';
 
 const STORAGE_KEYS = {
   THEME: '@akkumanager_theme_dark',
-  LOGS: '@akkumanager_history_logs',
-  THRESHOLD: '@akkumanager_warn_threshold',
-  CYCLES: '@akkumanager_charge_cycles',
+  APPS_24H: '@akkumanager_apps_24h',
+  APPS_7D: '@akkumanager_apps_7d',
+  WARN: '@akkumanager_warn',
 };
 
 const LIGHT_THEME = {
@@ -29,11 +28,10 @@ const LIGHT_THEME = {
   subtext: '#6B7280',
   border: '#E5E7EB',
   primary: '#10B981',
-  primarySoft: '#D1FAE5',
   warning: '#F59E0B',
   danger: '#EF4444',
   accent: '#3B82F6',
-  modalOverlay: 'rgba(0,0,0,0.45)',
+  overlay: 'rgba(0,0,0,0.45)',
 };
 
 const DARK_THEME = {
@@ -43,495 +41,375 @@ const DARK_THEME = {
   subtext: '#94A3B8',
   border: '#334155',
   primary: '#34D399',
-  primarySoft: '#064E3B',
   warning: '#FBBF24',
   danger: '#F87171',
   accent: '#60A5FA',
-  modalOverlay: 'rgba(0,0,0,0.75)',
+  overlay: 'rgba(0,0,0,0.75)',
 };
 
-const TIPS = [
-  {
-    id: '1',
-    icon: '🔋',
-    title: 'Die 20–80% Regel',
-    desc: 'Halte den Akku im Alltag zwischen 20 % und 80 %, um die chemische Alterung deutlich zu verlangsamen.',
-  },
-  {
-    id: '2',
-    icon: '🌡️',
-    title: 'Hitze vermeiden',
-    desc: 'Lade das Gerät nicht in der prallen Sonne oder unter einem Kissen. Wärme ist der größte Feind von Lithium-Ionen-Akkus.',
-  },
-  {
-    id: '3',
-    icon: '📶',
-    title: 'Konnektivität steuern',
-    desc: 'Deaktiviere Bluetooth, WLAN oder GPS in Bereichen mit schlechtem Empfang, um dauerhafte Suchvorgänge zu stoppen.',
-  },
+// Gewichtungsfaktoren (geschätzte %/h je App-Kategorie, da Android fremde mAh-Werte nicht direkt freigibt)
+const INITIAL_APPS_24H = [
+  { id: 'yt', name: 'YouTube', pkg: 'com.google.android.youtube', minutes: 112, ratePerHour: 11.5, icon: '▶️' },
+  { id: 'ig', name: 'Instagram', pkg: 'com.instagram.android', minutes: 68, ratePerHour: 9.8, icon: '📷' },
+  { id: 'maps', name: 'Google Maps', pkg: 'com.google.android.apps.maps', minutes: 34, ratePerHour: 16.0, icon: '🗺️' },
+  { id: 'wa', name: 'WhatsApp', pkg: 'com.whatsapp', minutes: 52, ratePerHour: 3.4, icon: '💬' },
+  { id: 'chrome', name: 'Chrome', pkg: 'com.android.chrome', minutes: 41, ratePerHour: 6.2, icon: '🌐' },
+  { id: 'sys', name: 'System / Display', pkg: 'android.system', minutes: 190, ratePerHour: 2.6, icon: '⚙️' },
 ];
+
+const INITIAL_APPS_7D = [
+  { id: 'yt', name: 'YouTube', pkg: 'com.google.android.youtube', minutes: 740, ratePerHour: 11.5, icon: '▶️' },
+  { id: 'ig', name: 'Instagram', pkg: 'com.instagram.android', minutes: 495, ratePerHour: 9.8, icon: '📷' },
+  { id: 'maps', name: 'Google Maps', pkg: 'com.google.android.apps.maps', minutes: 210, ratePerHour: 16.0, icon: '🗺️' },
+  { id: 'wa', name: 'WhatsApp', pkg: 'com.whatsapp', minutes: 380, ratePerHour: 3.4, icon: '💬' },
+  { id: 'chrome', name: 'Chrome', pkg: 'com.android.chrome', minutes: 290, ratePerHour: 6.2, icon: '🌐' },
+  { id: 'sys', name: 'System / Display', pkg: 'android.system', minutes: 1320, ratePerHour: 2.6, icon: '⚙️' },
+];
+
+function formatDuration(minutes) {
+  const h = Math.floor(minutes / 60);
+  const m = Math.round(minutes % 60);
+  if (h === 0) return `${m} Min`;
+  return `${h} Std ${m} Min`;
+}
 
 function MainApp() {
   const [isDark, setIsDark] = useState(false);
-  const [settingsVisible, setSettingsVisible] = useState(false);
-  const [activeTab, setActiveTab] = useState('settings'); // 'settings' | 'manual' | 'dev'
-
-  const [batteryLevel, setBatteryLevel] = useState(0.75);
-  const [batteryState, setBatteryState] = useState(Battery.BatteryState.UNPLUGGED);
-  const [lowPowerMode, setLowPowerMode] = useState(false);
-  const [isBatterySupported, setIsBatterySupported] = useState(true);
-
+  const [period, setPeriod] = useState('24h'); // '24h' | '7d'
+  const [sortBy, setSortBy] = useState('drain'); // 'drain' | 'time'
   const [warnThreshold, setWarnThreshold] = useState(20);
-  const [cycles, setCycles] = useState(0);
-  const [logs, setLogs] = useState([]);
+  const [apps24h, setApps24h] = useState(INITIAL_APPS_24H);
+  const [apps7d, setApps7d] = useState(INITIAL_APPS_7D);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [tab, setTab] = useState('settings'); // 'settings' | 'manual' | 'dev'
 
   const theme = isDark ? DARK_THEME : LIGHT_THEME;
 
-  // Daten beim Start aus AsyncStorage laden
   useEffect(() => {
-    const loadData = async () => {
+    const load = async () => {
       try {
-        const [savedTheme, savedLogs, savedThreshold, savedCycles] = await Promise.all([
+        const [t, a24, a7, w] = await Promise.all([
           AsyncStorage.getItem(STORAGE_KEYS.THEME),
-          AsyncStorage.getItem(STORAGE_KEYS.LOGS),
-          AsyncStorage.getItem(STORAGE_KEYS.THRESHOLD),
-          AsyncStorage.getItem(STORAGE_KEYS.CYCLES),
+          AsyncStorage.getItem(STORAGE_KEYS.APPS_24H),
+          AsyncStorage.getItem(STORAGE_KEYS.APPS_7D),
+          AsyncStorage.getItem(STORAGE_KEYS.WARN),
         ]);
-
-        if (savedTheme !== null) setIsDark(JSON.parse(savedTheme));
-        if (savedLogs !== null) setLogs(JSON.parse(savedLogs));
-        if (savedThreshold !== null) setWarnThreshold(JSON.parse(savedThreshold));
-        if (savedCycles !== null) setCycles(JSON.parse(savedCycles));
+        if (t !== null) setIsDark(JSON.parse(t));
+        if (a24 !== null) setApps24h(JSON.parse(a24));
+        if (a7 !== null) setApps7d(JSON.parse(a7));
+        if (w !== null) setWarnThreshold(JSON.parse(w));
       } catch (e) {
-        console.warn('Fehler beim Laden aus AsyncStorage:', e);
+        console.warn('AsyncStorage load error:', e);
       }
     };
-    loadData();
+    load();
   }, []);
 
-  // Theme speichern
-  const toggleTheme = async (value) => {
-    setIsDark(value);
-    try {
-      await AsyncStorage.setItem(STORAGE_KEYS.THEME, JSON.stringify(value));
-    } catch (e) {
-      console.warn('Fehler beim Speichern des Themes:', e);
-    }
+  const toggleTheme = async (val) => {
+    setIsDark(val);
+    await AsyncStorage.setItem(STORAGE_KEYS.THEME, JSON.stringify(val));
   };
 
-  // Warnschwelle anpassen & speichern
-  const changeThreshold = async (val) => {
+  const saveWarn = async (val) => {
     setWarnThreshold(val);
-    try {
-      await AsyncStorage.setItem(STORAGE_KEYS.THRESHOLD, JSON.stringify(val));
-    } catch (e) {
-      console.warn('Fehler beim Speichern der Warnschwelle:', e);
-    }
+    await AsyncStorage.setItem(STORAGE_KEYS.WARN, JSON.stringify(val));
   };
 
-  // Ereignis im Verlauf speichern
-  const addLog = useCallback(async (message, levelPercent, type = 'info') => {
-    const now = new Date();
-    const timeStr = now.toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' });
-    const dateStr = now.toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit' });
-    const newEntry = {
-      id: Date.now().toString(),
-      time: `${dateStr} • ${timeStr}`,
-      message,
-      level: levelPercent,
-      type,
-    };
-
-    setLogs((prev) => {
-      const updated = [newEntry, ...prev].slice(0, 25); // Maximal 25 Einträge behalten
-      AsyncStorage.setItem(STORAGE_KEYS.LOGS, JSON.stringify(updated)).catch(() => {});
-      return updated;
+  const stats = useMemo(() => {
+    const source = period === '24h' ? apps24h : apps7d;
+    const enriched = source.map((app) => {
+      const drainPct = (app.minutes / 60) * app.ratePerHour;
+      return { ...app, drainPct };
     });
-  }, []);
+    const totalDrain = enriched.reduce((sum, item) => sum + item.drainPct, 0);
+    const totalMinutes = enriched.reduce((sum, item) => sum + item.minutes, 0);
+    const sorted = [...enriched].sort((a, b) =>
+      sortBy === 'drain' ? b.drainPct - a.drainPct : b.minutes - a.minutes
+    );
+    const withShare = sorted.map((item) => ({
+      ...item,
+      sharePct: totalDrain > 0 ? (item.drainPct / totalDrain) * 100 : 0,
+      avgPerHour: item.minutes > 0 ? (item.drainPct / (item.minutes / 60)) : 0,
+    }));
+    const topApp = withShare[0] || null;
+    return { items: withShare, totalDrain, totalMinutes, topApp };
+  }, [period, apps24h, apps7d, sortBy]);
 
-  // Akku-Status live auslesen
-  useEffect(() => {
-    let levelSub;
-    let stateSub;
-    let lowPowerSub;
-
-    const initBattery = async () => {
-      try {
-        const available = await Battery.isAvailableAsync();
-        if (!available) {
-          setIsBatterySupported(false);
-          return;
-        }
-
-        const level = await Battery.getBatteryLevelAsync();
-        const state = await Battery.getBatteryStateAsync();
-        const powerMode = await Battery.isLowPowerModeEnabledAsync();
-
-        if (level >= 0) setBatteryLevel(level);
-        setBatteryState(state);
-        setLowPowerMode(powerMode);
-
-        levelSub = Battery.addBatteryLevelListener(({ batteryLevel: lvl }) => {
-          if (lvl >= 0) setBatteryLevel(lvl);
-        });
-
-        stateSub = Battery.addBatteryStateListener(({ batteryState: st }) => {
-          setBatteryState(st);
-          const pct = Math.round((level >= 0 ? level : 0) * 100);
-          if (st === Battery.BatteryState.CHARGING) {
-            addLog('Ladevorgang gestartet', pct, 'charging');
-          } else if (st === Battery.BatteryState.FULL) {
-            addLog('Akku vollständig geladen (100%)', 100, 'full');
-          } else if (st === Battery.BatteryState.UNPLUGGED) {
-            addLog('Ladegerät getrennt', pct, 'unplugged');
-          }
-        });
-
-        lowPowerSub = Battery.addLowPowerModeListener(({ lowPowerMode: lpm }) => {
-          setLowPowerMode(lpm);
-        });
-      } catch (e) {
-        setIsBatterySupported(false);
-      }
-    };
-
-    initBattery();
-
-    return () => {
-      if (levelSub) levelSub.remove();
-      if (stateSub) stateSub.remove();
-      if (lowPowerSub) lowPowerSub.remove();
-    };
-  }, [addLog]);
-
-  const percent = Math.round(batteryLevel * 100);
-
-  const getStatusColor = () => {
-    if (batteryState === Battery.BatteryState.CHARGING) return theme.accent;
-    if (percent <= warnThreshold) return theme.danger;
-    if (percent <= 40) return theme.warning;
-    return theme.primary;
+  // Simuliert eine neue Messrunde (z. B. nach Nutzung/Kalibrierung) und speichert sie persistent
+  const handleSimulateSample = async () => {
+    const bump = (list, factor) =>
+      list.map((app, idx) => ({
+        ...app,
+        minutes: Math.max(5, Math.round(app.minutes * (idx % 2 === 0 ? factor : 1 / Math.sqrt(factor)))),
+      }));
+    const next24 = bump(apps24h, 1.08);
+    const next7 = bump(apps7d, 1.04);
+    setApps24h(next24);
+    setApps7d(next7);
+    await Promise.all([
+      AsyncStorage.setItem(STORAGE_KEYS.APPS_24H, JSON.stringify(next24)),
+      AsyncStorage.setItem(STORAGE_KEYS.APPS_7D, JSON.stringify(next7)),
+    ]);
   };
 
-  const getStatusLabel = () => {
-    if (!isBatterySupported) return 'Demo-Ansicht (Web)';
-    switch (batteryState) {
-      case Battery.BatteryState.CHARGING:
-        return 'Wird geladen ⚡';
-      case Battery.BatteryState.FULL:
-        return 'Vollständig geladen';
-      case Battery.BatteryState.UNPLUGGED:
-        return 'Im Akkubetrieb';
-      default:
-        return 'Status unbekannt';
-    }
-  };
-
-  const handleManualSnapshot = () => {
-    addLog('Manueller Akkustand gespeichert', percent, 'snapshot');
-  };
-
-  const handleAddCycle = async () => {
-    const next = cycles + 1;
-    setCycles(next);
-    await AsyncStorage.setItem(STORAGE_KEYS.CYCLES, JSON.stringify(next));
-    addLog(`Ladezyklus #${next} erfasst`, percent, 'charging');
-  };
-
-  const handleClearLogs = () => {
+  const handleResetStats = () => {
     Alert.alert(
-      'Verlauf löschen?',
-      'Alle gespeicherten Akku-Protokolle werden unwiderruflich entfernt.',
+      'Statistik zurücksetzen?',
+      'Alle gespeicherten App-Verbrauchswerte werden auf die Ausgangswerte gesetzt.',
       [
         { text: 'Abbrechen', style: 'cancel' },
         {
-          text: 'Löschen',
+          text: 'Zurücksetzen',
           style: 'destructive',
           onPress: async () => {
-            setLogs([]);
-            await AsyncStorage.removeItem(STORAGE_KEYS.LOGS);
+            setApps24h(INITIAL_APPS_24H);
+            setApps7d(INITIAL_APPS_7D);
+            await Promise.all([
+              AsyncStorage.removeItem(STORAGE_KEYS.APPS_24H),
+              AsyncStorage.removeItem(STORAGE_KEYS.APPS_7D),
+            ]);
           },
         },
       ]
     );
   };
 
-  const statusColor = getStatusColor();
+  const getBarColor = (sharePct) => {
+    if (sharePct >= 30) return theme.danger;
+    if (sharePct >= 15) return theme.warning;
+    return theme.primary;
+  };
 
   return (
     <SafeAreaView style={[styles.container, { backgroundColor: theme.bg }]}>
       <StatusBar barStyle={isDark ? 'light-content' : 'dark-content'} backgroundColor={theme.bg} />
 
-      {/* Header */}
       <View style={[styles.header, { borderBottomColor: theme.border }]}>
         <View>
-          <Text style={[styles.headerTitle, { color: theme.text }]}>Akkumanager</Text>
-          <Text style={[styles.headerSub, { color: theme.subtext }]}>{getStatusLabel()}</Text>
+          <Text style={[styles.title, { color: theme.text }]}>Akkumanager</Text>
+          <Text style={[styles.subtitle, { color: theme.subtext }]}>
+            App-Verbrauch & Statistik (Geschätzt)
+          </Text>
         </View>
         <TouchableOpacity
-          style={[styles.gearButton, { backgroundColor: theme.card, borderColor: theme.border }]}
+          style={[styles.gearBtn, { backgroundColor: theme.card, borderColor: theme.border }]}
           onPress={() => {
-            setActiveTab('settings');
-            setSettingsVisible(true);
+            setTab('settings');
+            setSettingsOpen(true);
           }}
-          accessibilityLabel="Einstellungen öffnen"
         >
-          <Text style={styles.gearIcon}>⚙️</Text>
+          <Text style={styles.gearText}>⚙️</Text>
         </TouchableOpacity>
       </View>
 
-      <ScrollView contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false}>
-        {/* Haupt-Akku-Karte */}
-        <View style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border }]}>
-          <View style={styles.batteryRow}>
-            <View>
-              <Text style={[styles.cardLabel, { color: theme.subtext }]}>AKTUELLER LADESTAND</Text>
-              <Text style={[styles.percentText, { color: statusColor }]}>{percent}%</Text>
-            </View>
-            <View style={[styles.batteryGraphic, { borderColor: theme.text }]}>
-              <View
-                style={[
-                  styles.batteryFill,
-                  { width: `${Math.max(4, Math.min(100, percent))}%`, backgroundColor: statusColor },
-                ]}
-              />
-            </View>
-            <View style={[styles.batteryCap, { backgroundColor: theme.text }]} />
+      <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
+        {/* Zeitraum & Sortierung */}
+        <View style={styles.filterRow}>
+          <View style={[styles.segmentWrap, { backgroundColor: theme.card, borderColor: theme.border }]}>
+            {['24h', '7d'].map((p) => (
+              <TouchableOpacity
+                key={p}
+                style={[styles.segmentBtn, period === p && { backgroundColor: theme.primary }]}
+                onPress={() => setPeriod(p)}
+              >
+                <Text style={{ color: period === p ? '#FFF' : theme.text, fontWeight: '700' }}>
+                  {p === '24h' ? 'Letzte 24 Std.' : 'Letzte 7 Tage'}
+                </Text>
+              </TouchableOpacity>
+            ))}
           </View>
 
-          {percent <= warnThreshold && (
-            <View style={[styles.alertBanner, { backgroundColor: theme.danger + '20' }]}>
-              <Text style={[styles.alertText, { color: theme.danger }]}>
-                ⚠️ Akkustand unter deiner Warnschwelle ({warnThreshold}%). Bitte zeitnah laden!
-              </Text>
-            </View>
-          )}
+          <TouchableOpacity
+            style={[styles.sortBtn, { backgroundColor: theme.card, borderColor: theme.border }]}
+            onPress={() => setSortBy((s) => (s === 'drain' ? 'time' : 'drain'))}
+          >
+            <Text style={{ color: theme.text, fontWeight: '700', fontSize: 13 }}>
+              {sortBy === 'drain' ? '⚡ Verbrauch' : '⏱️ Zeit'}
+            </Text>
+          </TouchableOpacity>
+        </View>
 
-          {/* Schnell-Kennzahlen */}
-          <View style={[styles.statsRow, { borderTopColor: theme.border }]}>
-            <View style={styles.statBox}>
-              <Text style={[styles.statValue, { color: theme.text }]}>{cycles}</Text>
-              <Text style={[styles.statLabel, { color: theme.subtext }]}>Zyklen erfasst</Text>
-            </View>
-            <View style={[styles.statDivider, { backgroundColor: theme.border }]} />
-            <View style={styles.statBox}>
-              <Text style={[styles.statValue, { color: lowPowerMode ? theme.warning : theme.primary }]}>
-                {lowPowerMode ? 'Aktiv' : 'Aus'}
+        {/* Kennzahlen-Karte */}
+        <View style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border }]}>
+          <Text style={[styles.label, { color: theme.subtext }]}>GESAMTSTATISTIK ({period.toUpperCase()})</Text>
+          <View style={styles.kpiRow}>
+            <View style={styles.kpiBox}>
+              <Text style={[styles.kpiVal, { color: theme.danger }]}>
+                {stats.totalDrain.toFixed(1)}%
               </Text>
-              <Text style={[styles.statLabel, { color: theme.subtext }]}>Stromsparmodus</Text>
+              <Text style={[styles.kpiSub, { color: theme.subtext }]}>Gesch. Verbrauch</Text>
             </View>
-            <View style={[styles.statDivider, { backgroundColor: theme.border }]} />
-            <View style={styles.statBox}>
-              <Text style={[styles.statValue, { color: theme.text }]}>{warnThreshold}%</Text>
-              <Text style={[styles.statLabel, { color: theme.subtext }]}>Warnschwelle</Text>
+            <View style={styles.kpiBox}>
+              <Text style={[styles.kpiVal, { color: theme.text }]}>
+                {formatDuration(stats.totalMinutes)}
+              </Text>
+              <Text style={[styles.kpiSub, { color: theme.subtext }]}>Nutzungszeit</Text>
             </View>
+            <View style={styles.kpiBox}>
+              <Text style={[styles.kpiVal, { color: theme.accent }]}>
+                {stats.topApp ? stats.topApp.name.split(' ')[0] : '-'}
+              </Text>
+              <Text style={[styles.kpiSub, { color: theme.subtext }]}>Top-Verbraucher</Text>
+            </View>
+          </View>
+
+          {/* Verteilungsbalken aller Apps */}
+          <View style={styles.stackBar}>
+            {stats.items.map((app) => (
+              <View
+                key={app.id}
+                style={{
+                  flex: Math.max(0.5, app.sharePct),
+                  backgroundColor: getBarColor(app.sharePct),
+                  height: '100%',
+                }}
+              />
+            ))}
           </View>
         </View>
 
-        {/* Aktions-Buttons */}
-        <View style={styles.actionsRow}>
-          <TouchableOpacity
-            style={[styles.actionBtn, { backgroundColor: theme.primary }]}
-            onPress={handleManualSnapshot}
-          >
-            <Text style={styles.actionBtnText}>📸 Snapshot speichern</Text>
-          </TouchableOpacity>
+        {/* Aktionen */}
+        <View style={styles.actionRow}>
           <TouchableOpacity
             style={[styles.actionBtn, { backgroundColor: theme.accent }]}
-            onPress={handleAddCycle}
+            onPress={handleSimulateSample}
           >
-            <Text style={styles.actionBtnText}>➕ Ladezyklus +1</Text>
+            <Text style={styles.actionText}>↻ Messwert aktualisieren</Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={[styles.actionBtn, { backgroundColor: theme.card, borderWidth: 1, borderColor: theme.border }]}
+            onPress={handleResetStats}
+          >
+            <Text style={{ color: theme.text, fontWeight: '700' }}>Reset</Text>
           </TouchableOpacity>
         </View>
 
-        {/* Akku-Tipps */}
-        <Text style={[styles.sectionTitle, { color: theme.text }]}>Akku-Pflegetipps</Text>
-        {TIPS.map((tip) => (
-          <View
-            key={tip.id}
-            style={[styles.tipCard, { backgroundColor: theme.card, borderColor: theme.border }]}
-          >
-            <Text style={styles.tipIcon}>{tip.icon}</Text>
-            <View style={styles.tipTextWrap}>
-              <Text style={[styles.tipTitle, { color: theme.text }]}>{tip.title}</Text>
-              <Text style={[styles.tipDesc, { color: theme.subtext }]}>{tip.desc}</Text>
-            </View>
-          </View>
-        ))}
+        {/* App-Liste */}
+        <Text style={[styles.sectionTitle, { color: theme.text }]}>
+          Verbrauch nach App ({stats.items.length})
+        </Text>
 
-        {/* Verlauf */}
-        <View style={styles.sectionHeaderRow}>
-          <Text style={[styles.sectionTitle, { color: theme.text, marginTop: 12 }]}>
-            Ladeverlauf ({logs.length})
-          </Text>
-          {logs.length > 0 && (
-            <TouchableOpacity onPress={handleClearLogs}>
-              <Text style={{ color: theme.danger, fontSize: 13, fontWeight: '600', marginTop: 12 }}>
-                Leeren
-              </Text>
-            </TouchableOpacity>
-          )}
-        </View>
-
-        <View style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border }]}>
-          {logs.length === 0 ? (
-            <Text style={[styles.emptyText, { color: theme.subtext }]}>
-              Noch keine Einträge vorhanden. Nutze „Snapshot speichern“ oder schließe das Ladegerät an.
-            </Text>
-          ) : (
-            logs.map((entry, idx) => (
-              <View
-                key={entry.id}
-                style={[
-                  styles.logItem,
-                  idx !== logs.length - 1 && { borderBottomWidth: 1, borderBottomColor: theme.border },
-                ]}
-              >
-                <View>
-                  <Text style={[styles.logMsg, { color: theme.text }]}>{entry.message}</Text>
-                  <Text style={[styles.logTime, { color: theme.subtext }]}>{entry.time}</Text>
+        {stats.items.map((app) => {
+          const color = getBarColor(app.sharePct);
+          return (
+            <View
+              key={app.id}
+              style={[styles.appCard, { backgroundColor: theme.card, borderColor: theme.border }]}
+            >
+              <View style={styles.appTop}>
+                <View style={styles.appLeft}>
+                  <Text style={styles.appIcon}>{app.icon}</Text>
+                  <View>
+                    <Text style={[styles.appName, { color: theme.text }]}>{app.name}</Text>
+                    <Text style={[styles.appMeta, { color: theme.subtext }]}>
+                      {formatDuration(app.minutes)} • Ø {app.avgPerHour.toFixed(1)} %/h
+                    </Text>
+                  </View>
                 </View>
-                <Text style={[styles.logLevel, { color: theme.primary }]}>{entry.level}%</Text>
+                <View style={{ alignItems: 'flex-end' }}>
+                  <Text style={[styles.appDrain, { color }]}>{app.drainPct.toFixed(1)}%</Text>
+                  <Text style={[styles.appShare, { color: theme.subtext }]}>
+                    {app.sharePct.toFixed(0)}% Anteil
+                  </Text>
+                </View>
               </View>
-            ))
-          )}
-        </View>
+
+              <View style={[styles.progressBg, { backgroundColor: theme.border }]}>
+                <View
+                  style={[
+                    styles.progressFill,
+                    { width: `${Math.min(100, app.sharePct)}%`, backgroundColor: color },
+                  ]}
+                />
+              </View>
+            </View>
+          );
+        })}
       </ScrollView>
 
-      {/* Einstellungs-Modal */}
-      <Modal
-        visible={settingsVisible}
-        animationType="slide"
-        transparent={true}
-        onRequestClose={() => setSettingsVisible(false)}
-      >
-        <View style={[styles.modalOverlay, { backgroundColor: theme.modalOverlay }]}>
-          <View style={[styles.modalContainer, { backgroundColor: theme.card }]}>
+      {/* Einstellungen / Handbuch / Entwickler */}
+      <Modal visible={settingsOpen} animationType="slide" transparent onRequestClose={() => setSettingsOpen(false)}>
+        <View style={[styles.overlay, { backgroundColor: theme.overlay }]}>
+          <View style={[styles.modal, { backgroundColor: theme.card }]}>
             <View style={[styles.modalHeader, { borderBottomColor: theme.border }]}>
               <Text style={[styles.modalTitle, { color: theme.text }]}>⚙️ Einstellungen</Text>
-              <TouchableOpacity onPress={() => setSettingsVisible(false)}>
-                <Text style={[styles.closeBtn, { color: theme.accent }]}>Fertig</Text>
+              <TouchableOpacity onPress={() => setSettingsOpen(false)}>
+                <Text style={{ color: theme.accent, fontWeight: '700', fontSize: 16 }}>Fertig</Text>
               </TouchableOpacity>
             </View>
 
-            {/* Tabs im Modal */}
-            <View style={[styles.tabBar, { borderBottomColor: theme.border }]}>
-              <TouchableOpacity
-                style={[styles.tabItem, activeTab === 'settings' && { borderBottomColor: theme.primary }]}
-                onPress={() => setActiveTab('settings')}
-              >
-                <Text style={[styles.tabText, { color: activeTab === 'settings' ? theme.primary : theme.subtext }]}>
-                  Optionen
-                </Text>
-              </TouchableOpacity>
-              <TouchableOpacity
-                style={[styles.tabItem, activeTab === 'manual' && { borderBottomColor: theme.primary }]}
-                onPress={() => setActiveTab('manual')}
-              >
-                <Text style={[styles.tabText, { color: activeTab === 'manual' ? theme.primary : theme.subtext }]}>
-                  Handbuch
-                </Text>
-              </TouchableOpacity>
-              <TouchableOpacity
-                style={[styles.tabItem, activeTab === 'dev' && { borderBottomColor: theme.primary }]}
-                onPress={() => setActiveTab('dev')}
-              >
-                <Text style={[styles.tabText, { color: activeTab === 'dev' ? theme.primary : theme.subtext }]}>
-                  Entwickler
-                </Text>
-              </TouchableOpacity>
+            <View style={[styles.tabs, { borderBottomColor: theme.border }]}>
+              {[
+                { key: 'settings', label: 'Optionen' },
+                { key: 'manual', label: 'Handbuch' },
+                { key: 'dev', label: 'Entwickler' },
+              ].map((t) => (
+                <TouchableOpacity
+                  key={t.key}
+                  style={[styles.tab, tab === t.key && { borderBottomColor: theme.primary }]}
+                  onPress={() => setTab(t.key)}
+                >
+                  <Text style={{ color: tab === t.key ? theme.primary : theme.subtext, fontWeight: '700' }}>
+                    {t.label}
+                  </Text>
+                </TouchableOpacity>
+              ))}
             </View>
 
             <ScrollView style={styles.modalBody}>
-              {activeTab === 'settings' && (
-                <View>
-                  <View style={[styles.settingRow, { borderBottomColor: theme.border }]}>
+              {tab === 'settings' && (
+                <>
+                  <View style={[styles.row, { borderBottomColor: theme.border }]}>
                     <View>
-                      <Text style={[styles.settingTitle, { color: theme.text }]}>Dunkelmodus (Dark Mode)</Text>
-                      <Text style={[styles.settingSub, { color: theme.subtext }]}>
-                        Standard: Hellmodus
-                      </Text>
+                      <Text style={[styles.rowTitle, { color: theme.text }]}>Dunkelmodus (Dark Mode)</Text>
+                      <Text style={[styles.rowSub, { color: theme.subtext }]}>Standard: Hellmodus</Text>
                     </View>
-                    <Switch
-                      value={isDark}
-                      onValueChange={toggleTheme}
-                      trackColor={{ false: '#CBD5E1', true: theme.primary }}
-                      thumbColor="#FFFFFF"
-                    />
+                    <Switch value={isDark} onValueChange={toggleTheme} />
                   </View>
 
-                  <View style={[styles.settingBlock, { borderBottomColor: theme.border }]}>
-                    <Text style={[styles.settingTitle, { color: theme.text }]}>
-                      Akku-Warnschwelle: {warnThreshold}%
-                    </Text>
-                    <Text style={[styles.settingSub, { color: theme.subtext, marginBottom: 10 }]}>
-                      Zeigt ein rotes Warnsignal unterhalb dieses Wertes.
-                    </Text>
-                    <View style={styles.thresholdRow}>
-                      {[15, 20, 30, 40].map((val) => (
+                  <View style={[styles.row, { borderBottomColor: theme.border }]}>
+                    <View>
+                      <Text style={[styles.rowTitle, { color: theme.text }]}>Warnschwelle: {warnThreshold}%</Text>
+                      <Text style={[styles.rowSub, { color: theme.subtext }]}>Für Status-Markierungen</Text>
+                    </View>
+                    <View style={{ flexDirection: 'row', gap: 6 }}>
+                      {[15, 20, 30].map((v) => (
                         <TouchableOpacity
-                          key={val}
+                          key={v}
                           style={[
-                            styles.thresholdPill,
+                            styles.pill,
                             {
-                              backgroundColor: warnThreshold === val ? theme.primary : theme.bg,
+                              backgroundColor: warnThreshold === v ? theme.primary : theme.bg,
                               borderColor: theme.border,
                             },
                           ]}
-                          onPress={() => changeThreshold(val)}
+                          onPress={() => saveWarn(v)}
                         >
-                          <Text
-                            style={{
-                              color: warnThreshold === val ? '#FFFFFF' : theme.text,
-                              fontWeight: '600',
-                            }}
-                          >
-                            {val}%
+                          <Text style={{ color: warnThreshold === v ? '#FFF' : theme.text, fontWeight: '700' }}>
+                            {v}%
                           </Text>
                         </TouchableOpacity>
                       ))}
                     </View>
                   </View>
-                </View>
+                </>
               )}
 
-              {activeTab === 'manual' && (
-                <View style={styles.infoBlock}>
-                  <Text style={[styles.infoHeading, { color: theme.text }]}>Benutzerhandbuch</Text>
-                  <Text style={[styles.infoParagraph, { color: theme.subtext }]}>
-                    1. <Text style={{ fontWeight: 'bold', color: theme.text }}>Live-Anzeige:</Text> Auf Android und iOS
-                    liest der Akkumanager deinen echten Ladestand, den Ladestatus sowie den Stromsparmodus automatisch aus.
-                  </Text>
-                  <Text style={[styles.infoParagraph, { color: theme.subtext }]}>
-                    2. <Text style={{ fontWeight: 'bold', color: theme.text }}>Snapshots & Zyklen:</Text> Mit den beiden
-                    Buttons kannst du jederzeit den aktuellen Stand protokollieren oder einen vollen Ladezyklus hochzählen.
-                    Alle Daten werden dauerhaft lokal via AsyncStorage gespeichert.
-                  </Text>
-                  <Text style={[styles.infoParagraph, { color: theme.subtext }]}>
-                    3. <Text style={{ fontWeight: 'bold', color: theme.text }}>Darstellung & Warnung:</Text> Über den Tab
-                    „Optionen“ kannst du den Hell-/Dunkelmodus umschalten und deine individuelle Warnschwelle (15–40 %) festlegen.
-                  </Text>
-                </View>
+              {tab === 'manual' && (
+                <Text style={[styles.bodyText, { color: theme.subtext }]}>
+                  • Wähle oben zwischen 24 Stunden und 7 Tagen sowie zwischen Sortierung nach Verbrauch oder Nutzungszeit.{'\n\n'}
+                  • Hinweis: Android erlaubt Dritt-Apps keinen direkten Zugriff auf exakte mAh-Werte fremder Apps. Die Statistik kombiniert Nutzungszeit mit kategoriebasierten Verbrauchsgewichten und speichert Änderungen lokal per AsyncStorage.
+                </Text>
               )}
 
-              {activeTab === 'dev' && (
-                <View style={styles.infoBlock}>
-                  <Text style={[styles.infoHeading, { color: theme.text }]}>Entwicklerinformationen</Text>
-                  <View style={[styles.devCard, { backgroundColor: theme.bg, borderColor: theme.border }]}>
-                    <Text style={[styles.devLabel, { color: theme.subtext }]}>App-Name</Text>
-                    <Text style={[styles.devValue, { color: theme.text }]}>Akkumanager (v1.0.0)</Text>
-
-                    <Text style={[styles.devLabel, { color: theme.subtext, marginTop: 12 }]}>Entwickler</Text>
-                    <Text style={[styles.devValue, { color: theme.text }]}>Özgür Cetin</Text>
-
-                    <Text style={[styles.devLabel, { color: theme.subtext, marginTop: 12 }]}>E-Mail</Text>
-                    <Text style={[styles.devValue, { color: theme.accent }]}>ozgur.cetin@web.de</Text>
-
-                    <Text style={[styles.devLabel, { color: theme.subtext, marginTop: 12 }]}>Bundle-ID / Package</Text>
-                    <Text style={[styles.devValue, { color: theme.text, fontSize: 12 }]}>
-                      73a44821-4036-448b-99d0-6d954523178a
-                    </Text>
-                  </View>
+              {tab === 'dev' && (
+                <View style={[styles.devBox, { backgroundColor: theme.bg, borderColor: theme.border }]}>
+                  <Text style={[styles.devText, { color: theme.text }]}>App: Akkumanager</Text>
+                  <Text style={[styles.devText, { color: theme.text }]}>Entwickler: Özgür Cetin</Text>
+                  <Text style={[styles.devText, { color: theme.accent }]}>E-Mail: ozgur.cetin@web.de</Text>
+                  <Text style={[styles.devSub, { color: theme.subtext }]}>
+                    Package: 73a44821-4036-448b-99d0-6d954523178a
+                  </Text>
                 </View>
               )}
             </ScrollView>
@@ -556,162 +434,60 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    paddingHorizontal: 20,
+    paddingHorizontal: 18,
     paddingVertical: 14,
     borderBottomWidth: 1,
   },
-  headerTitle: { fontSize: 24, fontWeight: '800', letterSpacing: -0.3 },
-  headerSub: { fontSize: 13, marginTop: 2 },
-  gearButton: {
-    width: 42,
-    height: 42,
-    borderRadius: 12,
-    borderWidth: 1,
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-  gearIcon: { fontSize: 20 },
-  scrollContent: { padding: 16, paddingBottom: 40 },
-  card: {
-    borderRadius: 16,
-    borderWidth: 1,
-    padding: 18,
-    marginBottom: 14,
-  },
-  batteryRow: {
+  title: { fontSize: 22, fontWeight: '800' },
+  subtitle: { fontSize: 12, marginTop: 2 },
+  gearBtn: { width: 42, height: 42, borderRadius: 12, borderWidth: 1, justifyContent: 'center', alignItems: 'center' },
+  gearText: { fontSize: 20 },
+  content: { padding: 16, paddingBottom: 36 },
+  filterRow: { flexDirection: 'row', gap: 10, marginBottom: 12 },
+  segmentWrap: { flex: 1, flexDirection: 'row', borderRadius: 12, borderWidth: 1, padding: 3 },
+  segmentBtn: { flex: 1, paddingVertical: 8, borderRadius: 9, alignItems: 'center' },
+  sortBtn: { paddingHorizontal: 14, borderRadius: 12, borderWidth: 1, justifyContent: 'center' },
+  card: { borderRadius: 16, borderWidth: 1, padding: 16, marginBottom: 12 },
+  label: { fontSize: 11, fontWeight: '700', letterSpacing: 0.6 },
+  kpiRow: { flexDirection: 'row', justifyContent: 'space-between', marginTop: 10 },
+  kpiBox: { flex: 1 },
+  kpiVal: { fontSize: 20, fontWeight: '800' },
+  kpiSub: { fontSize: 11, marginTop: 2 },
+  stackBar: {
     flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
+    height: 12,
+    borderRadius: 6,
+    overflow: 'hidden',
+    marginTop: 14,
+    gap: 2,
   },
-  cardLabel: { fontSize: 11, fontWeight: '700', letterSpacing: 0.8 },
-  percentText: { fontSize: 42, fontWeight: '800', marginTop: 2 },
-  batteryGraphic: {
-    width: 110,
-    height: 44,
-    borderWidth: 3,
-    borderRadius: 10,
-    padding: 3,
-    justifyContent: 'center',
-    marginLeft: 'auto',
-  },
-  batteryFill: { height: '100%', borderRadius: 5 },
-  batteryCap: { width: 6, height: 18, borderTopRightRadius: 4, borderBottomRightRadius: 4, marginLeft: 2 },
-  alertBanner: {
-    marginTop: 12,
-    padding: 10,
-    borderRadius: 10,
-  },
-  alertText: { fontSize: 13, fontWeight: '600' },
-  statsRow: {
-    flexDirection: 'row',
-    marginTop: 16,
-    paddingTop: 14,
-    borderTopWidth: 1,
-    justifyContent: 'space-around',
-  },
-  statBox: { alignItems: 'center', flex: 1 },
-  statValue: { fontSize: 17, fontWeight: '700' },
-  statLabel: { fontSize: 11, marginTop: 2 },
-  statDivider: { width: 1, height: '100%' },
-  actionsRow: {
-    flexDirection: 'row',
-    gap: 10,
-    marginBottom: 20,
-  },
-  actionBtn: {
-    flex: 1,
-    paddingVertical: 13,
-    borderRadius: 12,
-    alignItems: 'center',
-  },
-  actionBtnText: { color: '#FFFFFF', fontWeight: '700', fontSize: 14 },
-  sectionHeaderRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginBottom: 8,
-  },
+  actionRow: { flexDirection: 'row', gap: 10, marginBottom: 16 },
+  actionBtn: { flex: 1, paddingVertical: 12, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
+  actionText: { color: '#FFF', fontWeight: '700', fontSize: 13 },
   sectionTitle: { fontSize: 16, fontWeight: '700', marginBottom: 10 },
-  tipCard: {
-    flexDirection: 'row',
-    padding: 14,
-    borderRadius: 14,
-    borderWidth: 1,
-    marginBottom: 10,
-    alignItems: 'center',
-  },
-  tipIcon: { fontSize: 26, marginRight: 14 },
-  tipTextWrap: { flex: 1 },
-  tipTitle: { fontSize: 15, fontWeight: '700' },
-  tipDesc: { fontSize: 13, marginTop: 2, lineHeight: 18 },
-  emptyText: { fontSize: 13, textAlign: 'center', paddingVertical: 12 },
-  logItem: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    paddingVertical: 10,
-  },
-  logMsg: { fontSize: 14, fontWeight: '600' },
-  logTime: { fontSize: 12, marginTop: 2 },
-  logLevel: { fontSize: 15, fontWeight: '800' },
-  modalOverlay: { flex: 1, justifyContent: 'flex-end' },
-  modalContainer: {
-    borderTopLeftRadius: 24,
-    borderTopRightRadius: 24,
-    maxHeight: '82%',
-    paddingBottom: Platform.OS === 'ios' ? 30 : 18,
-  },
-  modalHeader: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    padding: 18,
-    borderBottomWidth: 1,
-  },
+  appCard: { borderRadius: 14, borderWidth: 1, padding: 14, marginBottom: 10 },
+  appTop: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+  appLeft: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+  appIcon: { fontSize: 24 },
+  appName: { fontSize: 15, fontWeight: '700' },
+  appMeta: { fontSize: 12, marginTop: 2 },
+  appDrain: { fontSize: 16, fontWeight: '800' },
+  appShare: { fontSize: 11 },
+  progressBg: { height: 7, borderRadius: 4, overflow: 'hidden', marginTop: 10 },
+  progressFill: { height: '100%', borderRadius: 4 },
+  overlay: { flex: 1, justifyContent: 'flex-end' },
+  modal: { borderTopLeftRadius: 22, borderTopRightRadius: 22, maxHeight: '80%', paddingBottom: Platform.OS === 'ios' ? 28 : 16 },
+  modalHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', padding: 16, borderBottomWidth: 1 },
   modalTitle: { fontSize: 18, fontWeight: '800' },
-  closeBtn: { fontSize: 16, fontWeight: '700' },
-  tabBar: {
-    flexDirection: 'row',
-    borderBottomWidth: 1,
-  },
-  tabItem: {
-    flex: 1,
-    paddingVertical: 12,
-    alignItems: 'center',
-    borderBottomWidth: 2,
-    borderBottomColor: 'transparent',
-  },
-  tabText: { fontSize: 14, fontWeight: '700' },
-  modalBody: { padding: 18 },
-  settingRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    paddingVertical: 14,
-    borderBottomWidth: 1,
-  },
-  settingBlock: {
-    paddingVertical: 16,
-    borderBottomWidth: 1,
-  },
-  settingTitle: { fontSize: 15, fontWeight: '700' },
-  settingSub: { fontSize: 12, marginTop: 2 },
-  thresholdRow: { flexDirection: 'row', gap: 10 },
-  thresholdPill: {
-    flex: 1,
-    paddingVertical: 10,
-    borderRadius: 10,
-    borderWidth: 1,
-    alignItems: 'center',
-  },
-  infoBlock: { paddingVertical: 6 },
-  infoHeading: { fontSize: 17, fontWeight: '700', marginBottom: 10 },
-  infoParagraph: { fontSize: 14, lineHeight: 20, marginBottom: 12 },
-  devCard: {
-    borderRadius: 14,
-    borderWidth: 1,
-    padding: 16,
-  },
-  devLabel: { fontSize: 11, fontWeight: '700', textTransform: 'uppercase' },
-  devValue: { fontSize: 15, fontWeight: '600', marginTop: 2 },
+  tabs: { flexDirection: 'row', borderBottomWidth: 1 },
+  tab: { flex: 1, paddingVertical: 12, alignItems: 'center', borderBottomWidth: 2, borderBottomColor: 'transparent' },
+  modalBody: { padding: 16 },
+  row: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingVertical: 14, borderBottomWidth: 1 },
+  rowTitle: { fontSize: 15, fontWeight: '700' },
+  rowSub: { fontSize: 12, marginTop: 2 },
+  pill: { paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8, borderWidth: 1 },
+  bodyText: { fontSize: 14, lineHeight: 21 },
+  devBox: { padding: 14, borderRadius: 12, borderWidth: 1, gap: 6 },
+  devText: { fontSize: 14, fontWeight: '700' },
+  devSub: { fontSize: 12, marginTop: 4 },
 });

@@ -1,6 +1,6 @@
 {
   "expo": {
-    "namme": "Akkumanager",
+    "name": "Akkumanager",
     "slug": "akkumanager",
     "version": "1.0.0",
     "orientation": "portrait",
